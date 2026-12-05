@@ -151,6 +151,8 @@ VoiceStudio 是个本机服务（默认 `http://127.0.0.1:3900`）。要跨源�
 - **DSH 必须开着** —— 识别引擎住在它里面。
 - **中文 / 英文只要 DSH 就够了**；德语另需 VoiceStudio 也在跑（**可选、免费，不装不影响中英文**）。
 - 本插件自己不带模型，**能听哪些语言取决于上面这两个引擎**。
+- **「说话时静音别的音」只在 macOS 上有效**（它靠系统音量开关）。
+  Windows / Linux 上只是没有这一步，听写照旧。
 
 ## 许可
 
@@ -303,6 +305,8 @@ If you want to dictate in **any application** (not just the DSH window), that is
 - **DSH must be running** — the recognition engines live inside it.
 - **Chinese / English need only DSH**; German also needs VoiceStudio running (**optional and free — skipping it costs you nothing in Chinese or English**).
 - The plugin ships no model of its own; **which languages you can use depends on those two engines**.
+- **The "silence everything else while you speak" step is macOS only** (it uses the system
+  volume). On Windows / Linux that step is simply skipped; dictation works as before.
 
 ## License
 
