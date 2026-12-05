@@ -82,7 +82,7 @@
 
 | 动作 | 结果 |
 |---|---|
-| 双击 Control | 开始录音（右下角出现红点 + 秒数 + 音量条） |
+| 双击 Control | 开始录音（右下角出现红点 + 秒数） |
 | 再双击 Control | 结束、识别、文字落进输入框 |
 | **Option + 双击 Control** | **自检**：把该查的查一遍（输入框认不认得、两只耳朵通不通） |
 
@@ -246,7 +246,7 @@ you hear in your own headphones — is a hardware path. Software cannot and shou
 
 | Action | Result |
 |---|---|
-| Double-tap Control | Start recording (red dot + timer + level meter in the bottom-right corner) |
+| Double-tap Control | Start recording (red dot + timer in the bottom-right corner) |
 | Double-tap Control again | Stop, recognize, insert the text into the input box |
 | **Option + double-tap Control** | **Self-check**: verifies the input box is reachable and both recognizers answer |
 
