@@ -35,14 +35,23 @@ window.__ModuleLoader__.load({
     const TOAST_MS = 2600
     /** 最短录音：比这短当误触丢掉。 */
     const MIN_SECONDS = 0.35
-    /** 全程最响都没到这个音量，就不送识别（静音送进去一定会被硬猜出东西）。 */
-    const MIN_PEAK = 0.01
+    /** 全程最响都没到这个音量，就不送识别（静音送进去一定会被硬猜出东西）。
+        2026-10-11 由 0.01 降到 0.004：他那只声卡本来就偏小（实测 0.002~0.008），
+        0.01 会把有效的话直接拦掉 —— 表现就是"按了没反应、诊断条说没听到声音"。 */
+    const MIN_PEAK = 0.004
+    /** 送识别前的自动音量目标（峰值）。小声时把整段抬到这里 —— 模仿系统听写的自动增益。
+        2026-10-11 用户原话：「把它的音量区间调得跟默认的听写一样」。 */
+    const NORMALIZE_TARGET = 0.7
+    /** 最多抬这么多倍（约 30 dB）。比这更小的只剩底噪，抬起来只会让引擎乱猜。 */
+    const MAX_GAIN = 32
     /** 最长录这么久强制收工（秒）。 */
     const MAX_SECONDS = 120
     /** 送识别一律 16 kHz 单声道 —— DSH 那个接口只收这种。 */
     const RATE = 16000
     /** VoiceStudio 本机地址。 */
     const VS_BASE = 'http://127.0.0.1:3900'
+    /** 宿主侧「静音小门」地址（见 lib/index.js）。 */
+    const SILENCE_BASE = 'http://127.0.0.1:3918'
     /** 要不要让 VoiceStudio 用本地大模型润色（更通顺，但要多等几秒）。 */
     const VS_REFINE = false
 
@@ -62,10 +71,8 @@ window.__ModuleLoader__.load({
       '.dt_dot{width:9px;height:9px;border-radius:50%;background:#ff4d4f;animation:dt_blink 1s ease-in-out infinite;}',
       '@keyframes dt_blink{0%,100%{opacity:1}50%{opacity:.25}}',
       '.dt_time{font-variant-numeric:tabular-nums;min-width:38px;}',
-      '.dt_meter{width:70px;height:6px;border-radius:3px;background:rgba(255,255,255,.16);overflow:hidden;}',
-      '.dt_meter>i{display:block;height:100%;width:0%;background:#4ade80;transition:width .08s linear;}',
       '.dt_hint{opacity:.7;font-size:12px;}',
-      // 诊断条（开发期用；查完关掉 diag() 里那行 return 即可）
+      // 诊断条：**平时不出现**，只在"出了他需要知道的事"时才弹（详见 diag() 的说明）
       '.dt_diag{position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:1500;max-width:min(780px,94vw);padding:8px 12px;border-radius:10px;',
       'background:var(--dsw-alias-bg-layer-2,rgba(32,32,34,.92));color:var(--dsw-alias-label-primary,#fff);',
       'border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.16));font-size:12px;line-height:1.55;',
@@ -157,15 +164,32 @@ window.__ModuleLoader__.load({
 
     let diagEl = null
     let diagLines = []
+    let diagQuiet = []
     let diagHideTimer = null
-    /** 诊断条：**累积**最近几条 —— 截图一次就能看到连着试的几下，而不只是最后一次。 */
-    function diag(text) {
+    /**
+     * 诊断条。
+     *
+     * ⚠️ 2026-10-11 用户要求：**别在屏幕上堆那些侦测话筒的数字**
+     *（原话："把上面那个听写侦测话筒的那些数据、实时侦测的去掉"）。所以现在分两档：
+     *
+     *   · 不传 `keep`（默认）＝ 例行的技术数据（麦克风名／峰值／自动音量倍率／落字方式…）
+     *     —— **不显示**，只进内存和 console。排查时看 `__dtDiag()`。
+     *   · 传 `keep = true` ＝ **出了他需要知道的事**（录太短／没听到声音／转码或识别失败／
+     *     自检输出）—— 照旧显示在屏幕顶上，20 秒后自己走开。
+     */
+    function diag(text, keep) {
+      const stamp = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      if (!keep) {
+        diagQuiet.push(stamp + '  ' + text)
+        if (diagQuiet.length > 40) diagQuiet = diagQuiet.slice(-40)
+        try { console.debug('[dictation-turbo]', text) } catch (e) { /* 忽略 */ }
+        return
+      }
       if (!diagEl) {
         diagEl = document.createElement('div')
         diagEl.className = 'dt_diag'
         document.body.appendChild(diagEl)
       }
-      const stamp = new Date().toLocaleTimeString('zh-CN', { hour12: false })
       diagLines.push(stamp + '  ' + text)
       if (diagLines.length > 10) diagLines = diagLines.slice(-10)
       diagEl.textContent = diagLines.join('\n')
@@ -178,26 +202,28 @@ window.__ModuleLoader__.load({
       }, 20000)
     }
 
+    /** 排查用：控制台里敲 `__dtDiag()`，一次拿到全部（含平时不显示的那些）。 */
+    try { window.__dtDiag = () => diagQuiet.concat(diagLines).join('\n') } catch (e) { /* 忽略 */ }
+
     /* ============================ 录音条 ============================ */
 
     let recEl = null
     let recTimer = null
-    let recMeter = null
 
     function showRecBar() {
       hideRecBar()
       recEl = document.createElement('div')
       recEl.className = 'dt_rec'
+      // 2026-10-11 用户要求去掉那条实时电平条（原话："实时侦测的去掉"）——
+      // 只留红点、秒数、一句提示。电平仍在后台统计（live.peak，用来判"到底有没有说话"）。
       recEl.innerHTML = '<span class="dt_dot"></span><span class="dt_time">0:00</span>'
-        + '<span class="dt_meter"><i></i></span><span class="dt_hint">再双击 Control 结束</span>'
+        + '<span class="dt_hint">再双击 Control 结束</span>'
       document.body.appendChild(recEl)
-      recMeter = recEl.querySelector('i')
     }
 
     function hideRecBar() {
       if (recTimer) { clearInterval(recTimer); recTimer = null }
       if (recEl) { recEl.remove(); recEl = null }
-      recMeter = null
     }
 
     /* ============================ 录音 ============================ */
@@ -206,6 +232,26 @@ window.__ModuleLoader__.load({
 
     function canRecord() {
       return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder)
+    }
+
+    /* 录音时把话筒以外的声音全关掉 —— 麦克风收的是空气里的声音，
+       外放的音乐/视频/系统提示音会一起被录进去。宿主半体（lib/index.js）
+       有扇小门，把系统输出静音，录完立刻恢复。
+       连不上（宿主没更新/没起来）就当没这回事：听写本身绝不能因此停摆。 */
+    async function silenceOthers(on) {
+      try {
+        const ctl = new AbortController()
+        const t = setTimeout(() => { try { ctl.abort() } catch (e) { /* 忽略 */ } }, 1200)
+        const r = await fetch(SILENCE_BASE + '/dictation/silence?on=' + (on ? 1 : 0), {
+          signal: ctl.signal,
+          cache: 'no-store',
+        })
+        clearTimeout(t)
+        const body = await r.json().catch(() => null)
+        return !!(body && body.ok)
+      } catch (e) {
+        return false
+      }
     }
 
     /* 挑麦克风：优先 Focusrite/Scarlett，避开虚拟声卡。
@@ -233,6 +279,8 @@ window.__ModuleLoader__.load({
       // 先响再开录：这一声要是被自己录进去，偶尔会被识别成莫名其妙的字
       chime('start')
       await sleep(180)
+      // 叮声放完了再静音：话筒以外一律不出声，录完立刻恢复（stopRecording 里）。
+      const silenced = await silenceOthers(true)
       // 浏览器自带的消回声/压噪对小声特别狠，会把话筒信号削掉一大截 —— 关掉，
       // 让原始信号原样送识别（全系统版没有这些处理，信号一直更饱满）。
       const baseAudio = { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
@@ -245,6 +293,7 @@ window.__ModuleLoader__.load({
           audio: micId ? Object.assign({}, baseAudio, { deviceId: { exact: micId } }) : baseAudio,
         })
       } catch (e) {
+        if (silenced) await silenceOthers(false)
         toast('⚠️ 拿不到麦克风：' + (e && e.message ? e.message : e))
         return
       }
@@ -254,6 +303,7 @@ window.__ModuleLoader__.load({
         rec = new MediaRecorder(stream)
       } catch (e) {
         stream.getTracks().forEach((t) => t.stop())
+        if (silenced) await silenceOthers(false)
         toast('⚠️ 录音机起不来：' + (e && e.message ? e.message : e))
         return
       }
@@ -273,7 +323,7 @@ window.__ModuleLoader__.load({
         if (tr) diag('🎙 麦克风：' + (tr.label || '（无名）'))
       } catch (e) { /* 忽略 */ }
 
-      live = { rec, stream, chunks, t0: Date.now(), ac, analyser, peak: 0 }
+      live = { rec, stream, chunks, t0: Date.now(), ac, analyser, peak: 0, silenced }
       showRecBar()
 
       recTimer = setInterval(() => {
@@ -288,8 +338,7 @@ window.__ModuleLoader__.load({
             const v = Math.abs(buf[i])
             if (v > p) p = v
           }
-          if (p > live.peak) live.peak = p
-          if (recMeter) recMeter.style.width = Math.min(100, Math.round(p * 140)) + '%'
+          if (p > live.peak) live.peak = p  // 只留峰值（判"到底有没有说话"）；电平条已按用户要求去掉
         } catch (e) { /* 忽略 */ }
         if (ms > MAX_SECONDS * 1000) stopRecording() // 忘了关就自动收工
       }, 100)
@@ -297,7 +346,7 @@ window.__ModuleLoader__.load({
 
     async function stopRecording() {
       if (!live) return
-      const { rec, stream, chunks, t0, ac, peak } = live
+      const { rec, stream, chunks, t0, ac, peak, silenced } = live
       live = null
       const blob = await new Promise((resolve) => {
         try {
@@ -312,15 +361,17 @@ window.__ModuleLoader__.load({
       stream.getTracks().forEach((t) => t.stop())
       try { await ac.close() } catch (e) { /* 忽略 */ }
       hideRecBar()
+      // 录完了，把话筒以外的声音放回来（原本就静音的会恢复成静音）。
+      if (silenced) await silenceOthers(false)
 
       const seconds = (Date.now() - t0) / 1000
       if (seconds < MIN_SECONDS || !blob.size) {
-        diag('录得太短（' + seconds.toFixed(2) + ' 秒），当误触丢掉')
+        diag('录得太短（' + seconds.toFixed(2) + ' 秒），当误触丢掉', true)
         return
       }
       if (peak < MIN_PEAK) {
         // 静音/只有底噪时别送识别 —— 送进去一定会被硬猜出一句莫名其妙的话
-        diag('没听到声音（峰值 ' + peak.toFixed(3) + '），跳过识别')
+        diag('没听到声音（峰值 ' + peak.toFixed(3) + '），跳过识别', true)
         toast('🔇 没听到声音，没说就没送识别')
         return
       }
@@ -350,6 +401,21 @@ window.__ModuleLoader__.load({
       src.start()
       const rendered = await off.startRendering()
       const f32 = rendered.getChannelData(0)
+
+      // ★ 自动补齐音量（2026-10-11）。
+      //   实测：他这只声卡送出来的信号比正常小 20 多分贝（凑近说话峰值才 −32 dB），
+      //   而系统自带听写有自动增益，所以只有它听得见。我们两版一直把增益全关着，
+      //   交给引擎的是一段很轻的音频 —— 引擎只能"猜"（同一段音频实测猜成了韩语乱码）。
+      //   做法：按整段峰值缩放到 NORMALIZE_TARGET，最多抬 MAX_GAIN 倍。
+      let mx = 0
+      for (let i = 0; i < f32.length; i++) { const a = Math.abs(f32[i]); if (a > mx) mx = a }
+      let gain = mx > 1e-5 ? Math.min(MAX_GAIN, NORMALIZE_TARGET / mx) : 1
+      if (gain > 1.02) {
+        for (let i = 0; i < f32.length; i++) f32[i] *= gain
+      } else {
+        gain = 1
+      }
+      diag('自动音量 ×' + gain.toFixed(1) + '（原峰值 ' + mx.toFixed(3) + '）')
 
       // Float32 → PCM16
       const pcm = new Uint8Array(f32.length * 2)
@@ -575,7 +641,14 @@ window.__ModuleLoader__.load({
      * 为什么 VoiceStudio 分三层测：网络不通 / 通了但被跨源规则挡 / 通了但接口不吃这个请求
      * —— 三种毛病三种修法，不分开测就只能瞎猜。
      */
-    async function selfCheck(withInsert) {
+    /**
+     * @param withInsert 要不要顺带测一次"落字"
+     * @param show 要不要把结果**显示在屏幕上**。
+     *   ⚠️ 2026-10-11 用户要求：装载时那次**不显示** —— 它以前一加载就在屏幕顶上弹一大段
+     *   技术数据（输入框／地址／VoiceStudio／DSH），用户看就是"上面那些侦测话筒的数据"。
+     *   只有他主动按 Option+双击 才显示出来。
+     */
+    async function selfCheck(withInsert, show) {
       const out = []
       const el = composerEl()
       out.push('输入框=' + (el
@@ -611,7 +684,7 @@ window.__ModuleLoader__.load({
       } catch (e) {
         out.push('DSH=失败（' + (e && e.message ? e.message : e) + '）')
       }
-      diag(out.join('\n'))
+      diag(out.join('\n'), show)
     }
 
     /* ============================ 主流程 ============================ */
@@ -621,7 +694,7 @@ window.__ModuleLoader__.load({
       try {
         wav = await toWav(blob)
       } catch (e) {
-        diag('音频转码失败：' + e)
+        diag('音频转码失败：' + e, true)
         toast('⚠️ 音频转码失败')
         return
       }
@@ -631,7 +704,7 @@ window.__ModuleLoader__.load({
         out = await route(wav)
       } catch (e) {
         chime('low')
-        diag('识别失败：' + e)
+        diag('识别失败：' + e, true)
         toast('⚠️ 没接上引擎（' + (e && e.message ? e.message : e) + '）')
         return
       }
@@ -639,7 +712,7 @@ window.__ModuleLoader__.load({
       const text = (out.text || '').trim()
       if (!text) {
         chime('low')
-        diag('引擎没听出字（' + out.who + '，' + dt + ' 秒）')
+        diag('引擎没听出字（' + out.who + '，' + dt + ' 秒）', true)
         toast('🤔 没听出内容')
         return
       }
@@ -715,7 +788,7 @@ window.__ModuleLoader__.load({
       // Option + 双击 = 只测落字，不录音
       if (alt) {
         toast('🔧 自检中…')
-        selfCheck(true)
+        selfCheck(true, true)
         return
       }
       // 官方录音条正开着 → 帮他停掉（不然两边都在录，他也不知道该按哪）
@@ -756,13 +829,20 @@ window.__ModuleLoader__.load({
       styleEl.textContent = CSS
       document.head.appendChild(styleEl)
       window.addEventListener('keydown', onKeyDown, true)
+      // 万一录着录着页面被关掉/刷新，别把系统留在静音上（服务端还有 3 分钟兜底）。
+      const onPageHide = () => {
+        if (!live) return
+        try { navigator.sendBeacon(SILENCE_BASE + '/dictation/silence?on=0') } catch (e) { /* 忽略 */ }
+      }
+      window.addEventListener('pagehide', onPageHide)
       // 装载时报一次现场：输入框认得哪个、录音设备在不在
       setTimeout(() => {
         diag('dictation-turbo v4 就绪｜麦克风=' + (canRecord() ? '可用' : '不可用'))
-        selfCheck(false)
+        selfCheck(false, false)
       }, 1500)
       return () => {
         window.removeEventListener('keydown', onKeyDown, true)
+        window.removeEventListener('pagehide', onPageHide)
         if (tapTimer) clearTimeout(tapTimer)
         if (toastTimer) clearTimeout(toastTimer)
         if (toastEl) toastEl.remove()
