@@ -59,6 +59,23 @@
 "去点那个麦克风"本来是最不适合看不见的人的一步。
 状态全靠声音：**响一声开录、响一声结束**，没听清是另一个音高。
 
+### 4. 一开口，别的音都闭嘴
+
+双击 Control 开始听写，**Mac 上其他的声音会全部静音** —— 外放的音乐、视频、系统提示音，
+都停。话筒只收你说话。
+
+再双击 Control 一结束，声音**原样回来**：本来听着歌的接着放，音量还是原来的音量，
+本来系统就静音的也不会突然出声。
+
+**为什么值得这个动作**：麦克风录的是**空气里的声音**，外放的东西会一起被录进去，
+识别结果里就混进一堆不相干的字。把别的声音关掉，最干净。
+
+> 三条保险，不会把你的耳朵捂死：拿不到麦克风时立刻恢复；录到一半页面关掉、刷新会自动恢复；
+> 万一卡住，最多 3 分钟也会自己恢复。
+
+**不管的**：声卡上的硬件直通监听（耳机里直接听到自己的声音）是硬件路径，
+软件管不了，也不该管。
+
 ---
 
 ## 用
@@ -77,7 +94,7 @@
 1. 把这个仓库放到本地任意位置，例如 `~/dsh-dictation-turbo`
 
    > **下载卡在 0% 不动？** 国内网络常见。
-   > **换这条备用直链**：<https://cdn.jsdelivr.net/gh/dajie2014/dsh-dictation-turbo@main/dist/dsh-dictation-turbo-0.2.2.zip>
+   > **换这条备用直链**：<https://cdn.jsdelivr.net/gh/dajie2014/dsh-dictation-turbo@main/dist/dsh-dictation-turbo-0.2.4.zip>
 
 2. 编辑 `~/.dsh/profiles/desktop/package.json`，加两处：
 
@@ -201,6 +218,25 @@ The whole interaction is reduced to one gesture:
 
 No hunting for a button on screen, no mouse, and no need to click into the input box first — "go click that microphone" is exactly the step that is worst for someone who cannot see it.
 State is carried by sound: one beep starts recording, one beep ends it, and a different pitch means something needs your attention.
+
+### 4. Nothing else makes a sound while you speak
+
+Double-tap Control to start, and **everything else on the Mac goes quiet** — music,
+video, system alerts. The microphone hears only you.
+
+Double-tap again to stop, and the sound **comes back exactly as it was**: your playlist
+resumes at the same volume, and a Mac that was already muted stays muted.
+
+**Why it matters**: a microphone records sound in the air. Anything playing out loud ends
+up in the recording, and the recognizer turns it into stray words. Silencing everything
+else is the cleanest fix.
+
+> Three safety nets keep this from muting you for good: it restores at once if the
+> microphone cannot be opened; if the page is closed or reloaded mid-recording it restores
+> itself; and a stuck request recovers on its own after 3 minutes at most.
+
+**What it does not touch**: hardware direct monitoring on your audio interface — the signal
+you hear in your own headphones — is a hardware path. Software cannot and should not mute it.
 
 ---
 
